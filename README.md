@@ -19,6 +19,11 @@ Kurulum gerektirmez, tek bir `.exe` dosyasıdır.
   ![Hızlı bakış](docs/hizli-bakis.png)
 
 - **Düşük pil bildirimi:** Pil belirlediğiniz eşiğin altına inince Windows bildirimi gelir.
+- **Arka planda sessiz çalışma:** Program açılınca pencere göstermez, sadece tepside durur. Ana pencere siz isteyene kadar açılmaz.
+- **Kol takılınca uyanır:** Bağlı kol yokken hiçbir şey okumaz, beklemede kalır. Windows bir kol takıldığını
+  (USB ya da Bluetooth) bildirince uyanır, kol çıkarılınca yeniden beklemeye geçer.
+- **Düşük bellek kullanımı:** Pencereler yalnızca açıkken bellekte tutulur, kapatılınca tamamen atılır.
+  Tepside dururken yaklaşık 5–7 MB bellek kullanır.
 - **Ayarlar:** Yenileme aralığı, uyarı eşiği, bildirimler, Windows ile başlatma ve kapatınca tepside kalma.
 
   ![Ayarlar](docs/ayarlar.png)
@@ -46,7 +51,8 @@ Uygulama yalnızca Windows'ta hazır gelen .NET Framework 4.x'e ihtiyaç duyar (
 
 | İşlem | Sonuç |
 |---|---|
-| EXE'ye çift tıklama | Ana pencere açılır (uygulama zaten açıksa öne gelir) |
+| EXE'ye çift tıklama | Uygulama arka planda, tepside başlar (pencere açılmaz) |
+| Uygulama açıkken EXE'ye tekrar tıklama | Yeni kopya açılmaz, "zaten çalışıyor" bildirimi gelir |
 | Tepsi simgesine tek tıklama | Hızlı bakış penceresi |
 | Tepsi simgesine çift tıklama | Ana pencere |
 | Tepsi simgesine sağ tıklama | Menü: Ana pencereyi aç, Hızlı bakış, Şimdi yenile, Çıkış |
@@ -97,6 +103,11 @@ Test için, bulunan kolları bir dosyaya yazıp çıkan bir mod da vardır:
   Bluetooth'ta kol, bir özellik (feature) raporu okunana kadar pil bilgisi içermeyen kısa rapor gönderir;
   uygulama bu raporu okuyarak tam rapor moduna geçirir.
 - **Xbox kolları:** `xinput1_4.dll` içindeki `XInputGetBatteryInformation` kullanılır.
+- **Uyanma:** `RegisterDeviceNotification` ile HID ve Xbox (XUSB) cihaz takılma/çıkarılma bildirimleri dinlenir.
+  Düzenli okuma yalnızca en az bir kol bağlıyken çalışır.
+- **Bellek:** Pencereler kapatılınca bellekten atılır; ardından ve tepside beklerken yaklaşık 5 dakikada bir
+  çöp toplayıcı çalıştırılıp çalışma kümesi (`SetProcessWorkingSetSize`) küçültülür. Pil geçmişi, değer değişmediği
+  sürece dakikada en fazla bir kayıtla tutulur.
 - **Ayarlar** `HKCU\Software\KolPili` altında, "Windows ile başlat" ise
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` altında tutulur.
 

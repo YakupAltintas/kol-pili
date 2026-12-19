@@ -113,6 +113,10 @@ namespace KolPili
         [DllImport("xinput1_4.dll")] public static extern int XInputGetBatteryInformation(int user, byte devType, out XINPUT_BATTERY_INFORMATION info);
 
         [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
+        [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr RegisterDeviceNotification(IntPtr hRecipient, IntPtr filter, int flags);
+        [DllImport("user32.dll")] public static extern bool UnregisterDeviceNotification(IntPtr h);
+        [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
     }
@@ -524,6 +528,12 @@ namespace KolPili
             if (!data.TryGetValue(c.Id, out l)) { l = new List<Sample>(); data[c.Id] = l; }
             var s = new Sample();
             s.T = now; s.P = c.Percent; s.Discharging = c.State == ChargeState.Discharging;
+            // Bellek için: değer değişmediyse en fazla dakikada bir kayıt tut
+            if (l.Count > 0)
+            {
+                var p = l[l.Count - 1];
+                if (p.P == s.P && p.Discharging == s.Discharging && (now - p.T).TotalSeconds < 60) return;
+            }
             l.Add(s);
             int cut = 0;
             while (cut < l.Count && now - l[cut].T > Window) cut++;
@@ -932,16 +942,11 @@ namespace KolPili
         readonly NavButton navC, navS;
         readonly ControllersView cview;
         readonly SettingsView sview;
-        readonly Settings settings;
-        public bool AllowClose;
-        bool trayHintShown;
-        public event EventHandler HiddenToTray;
 
         int S(float v) { return (int)Math.Round(v * sc); }
 
         public MainForm(Settings s, EventHandler settingsChanged, EventHandler exitRequested)
         {
-            settings = s;
             Text = "Kol Pili";
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Color.FromArgb(32, 32, 32);
@@ -1018,16 +1023,6 @@ namespace KolPili
             try { int on = 1; if (Native.DwmSetWindowAttribute(Handle, 20, ref on, 4) != 0) Native.DwmSetWindowAttribute(Handle, 19, ref on, 4); } catch { }
         }
 
-        protected override void OnFormClosing(FormClosingEventArgs e)
-        {
-            if (!AllowClose && e.CloseReason == CloseReason.UserClosing && settings.CloseToTray)
-            {
-                e.Cancel = true;
-                Hide();
-                if (!trayHintShown && HiddenToTray != null) { trayHintShown = true; HiddenToTray(this, EventArgs.Empty); }
-            }
-            base.OnFormClosing(e);
-        }
     }
 
     // ------------------------------------------------------------------ Detay penceresi
@@ -1038,7 +1033,6 @@ namespace KolPili
         float sc = 1f;
         Rectangle refreshRect, mainRect;
         public event EventHandler OpenMainRequested;
-        public int LastHideTick;
         public event EventHandler RefreshRequested;
 
         public DetailsForm()
@@ -1102,13 +1096,13 @@ namespace KolPili
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            Hide();
-            LastHideTick = Environment.TickCount;
+            // Kapat ve bellekten at; bir sonraki tıklamada yeniden oluşturulur
+            if (IsHandleCreated) BeginInvoke(new Action(Close));
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Escape) Hide();
+            if (e.KeyCode == Keys.Escape) Close();
             base.OnKeyDown(e);
         }
 
@@ -1204,105 +1198,200 @@ namespace KolPili
         }
     }
 
+    // ------------------------------------------------------------------ Cihaz takılma/çıkarılma bildirimleri
+    // Kol takılana kadar program hiçbir şey okumaz; Windows bir HID/Xbox cihazı takıldığını
+    // ya da çıkarıldığını bildirince uyanır.
+    class DeviceWatcher : NativeWindow, IDisposable
+    {
+        public event EventHandler DeviceChanged;
+        readonly List<IntPtr> regs = new List<IntPtr>();
+        static readonly Guid XusbGuid = new Guid("EC87F1E3-C13B-4100-B5F7-8B84D54260CB");
+
+        public DeviceWatcher()
+        {
+            CreateHandle(new CreateParams());
+            Guid hid; Native.HidD_GetHidGuid(out hid);
+            Register(hid);
+            Register(XusbGuid);
+        }
+
+        void Register(Guid g)
+        {
+            // DEV_BROADCAST_DEVICEINTERFACE: size, devicetype, reserved, classguid, name[1]
+            IntPtr buf = Marshal.AllocHGlobal(32);
+            try
+            {
+                for (int i = 0; i < 32; i++) Marshal.WriteByte(buf, i, 0);
+                Marshal.WriteInt32(buf, 0, 32);
+                Marshal.WriteInt32(buf, 4, 5); // DBT_DEVTYP_DEVICEINTERFACE
+                Marshal.StructureToPtr(g, new IntPtr(buf.ToInt64() + 12), false);
+                IntPtr h = Native.RegisterDeviceNotification(Handle, buf, 0);
+                if (h != IntPtr.Zero) regs.Add(h);
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x219) // WM_DEVICECHANGE
+            {
+                long ev = m.WParam.ToInt64();
+                if ((ev == 0x8000 || ev == 0x8004) && DeviceChanged != null) DeviceChanged(this, EventArgs.Empty);
+            }
+            base.WndProc(ref m);
+        }
+
+        public void Dispose()
+        {
+            foreach (var h in regs) Native.UnregisterDeviceNotification(h);
+            regs.Clear();
+            DestroyHandle();
+        }
+    }
+
     // ------------------------------------------------------------------ Tepsi uygulaması
     class TrayApp : ApplicationContext
     {
         readonly NotifyIcon tray;
-        readonly DetailsForm details;
-        readonly System.Windows.Forms.Timer timer;
-        readonly MainForm main;
+        readonly System.Windows.Forms.Timer pollTimer, scanTimer, trimTimer;
         readonly Settings settings;
         readonly History history = new History();
         readonly HashSet<string> warned = new HashSet<string>();
+        readonly SynchronizationContext ui;
+        readonly DeviceWatcher watcher;
+        DetailsForm details;
+        MainForm main;
+        List<ControllerInfo> last = new List<ControllerInfo>();
         Icon currentIcon;
-        int busy;
-        bool exiting;
+        string iconKey;
+        int busy, scansLeft, lastPopupClose, pollsSinceTrim = 1000;
+        bool exiting, trayHintShown;
 
-        public TrayApp(bool showMain)
+        public TrayApp(bool announce)
         {
             settings = Settings.Load();
-
-            details = new DetailsForm();
-            details.RefreshRequested += delegate { Poll(); };
-            details.OpenMainRequested += delegate { ShowMain(); };
-            var force = details.Handle; // pencere tutamacını oluştur (BeginInvoke için)
-
-            main = new MainForm(settings, delegate { OnSettingsChanged(); }, delegate { ExitThread(); });
-            main.HiddenToTray += delegate
-            {
-                tray.ShowBalloonTip(4000, "Kol Pili tepside çalışıyor",
-                    "Pil durumunu izlemeye devam ediyorum. Tamamen kapatmak için simgeye sağ tıklayıp Çıkış'ı seçin.", ToolTipIcon.Info);
-            };
-            main.FormClosed += delegate { if (!exiting) ExitThread(); };
 
             var menu = new ContextMenuStrip();
             var openMain = new ToolStripMenuItem("Ana pencereyi aç", null, delegate { ShowMain(); });
             openMain.Font = new Font(openMain.Font, FontStyle.Bold);
             menu.Items.Add(openMain);
-            menu.Items.Add("Hızlı bakış", null, delegate { details.ShowNearTray(); });
+            menu.Items.Add("Hızlı bakış", null, delegate { ShowDetails(); });
             menu.Items.Add("Şimdi yenile", null, delegate { Poll(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Çıkış", null, delegate { ExitThread(); });
 
+            ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+
             tray = new NotifyIcon();
             tray.ContextMenuStrip = menu;
             tray.Text = "Kol Pili";
-            SetIcon(Ui.MakeTrayIcon(null));
+            SetIcon(null);
             tray.Visible = true;
-            tray.MouseClick += (s, e) =>
-            {
-                if (e.Button != MouseButtons.Left) return;
-                if (details.Visible) details.Hide();
-                else if (unchecked(Environment.TickCount - details.LastHideTick) > 300) details.ShowNearTray();
-            };
+            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowDetails(); };
             tray.MouseDoubleClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowMain(); };
             tray.BalloonTipClicked += delegate { ShowMain(); };
 
-            timer = new System.Windows.Forms.Timer();
-            timer.Interval = settings.RefreshSeconds * 1000;
-            timer.Tick += delegate { Poll(); };
-            timer.Start();
+            // Kol bağlıyken çalışan düzenli okuma (kol yokken durur)
+            pollTimer = new System.Windows.Forms.Timer();
+            pollTimer.Interval = settings.RefreshSeconds * 1000;
+            pollTimer.Tick += delegate { Poll(); };
+
+            // Cihaz takılınca/çıkarılınca birkaç kez kısa aralıklarla tara (Bluetooth kolun hazır olması zaman alır)
+            scanTimer = new System.Windows.Forms.Timer();
+            scanTimer.Interval = 2000;
+            scanTimer.Tick += delegate { if (--scansLeft <= 0) scanTimer.Stop(); Poll(); };
+
+            trimTimer = new System.Windows.Forms.Timer();
+            trimTimer.Interval = 1500;
+            trimTimer.Tick += delegate { trimTimer.Stop(); Trim(); };
+
+            watcher = new DeviceWatcher();
+            watcher.DeviceChanged += delegate { scansLeft = 3; scanTimer.Stop(); scanTimer.Start(); };
+
             Poll();
-            if (showMain) main.ShowMain();
+            if (announce)
+                tray.ShowBalloonTip(4000, "Kol Pili arka planda çalışıyor",
+                    "Pil durumu görev çubuğundaki simgede. Ana pencere için simgeye çift tıklayın.", ToolTipIcon.Info);
+        }
+
+        // ---------------------------------------------------------- Pencereler (yalnızca istenince oluşturulur)
+        void ShowDetails()
+        {
+            if (details != null) { details.Close(); return; }
+            if (unchecked(Environment.TickCount - lastPopupClose) < 300) return; // simgeye tıklayınca kapanan pencere hemen yeniden açılmasın
+            details = new DetailsForm();
+            details.RefreshRequested += delegate { Poll(); };
+            details.OpenMainRequested += delegate { ShowMain(); };
+            details.FormClosed += delegate { details = null; lastPopupClose = Environment.TickCount; TrimSoon(); };
+            details.SetData(last);
+            details.ShowNearTray();
         }
 
         void ShowMain()
         {
-            details.Hide();
+            if (main == null)
+            {
+                main = new MainForm(settings, delegate { OnSettingsChanged(); }, delegate { ExitThread(); });
+                main.SetData(last, history);
+                main.FormClosed += delegate
+                {
+                    main = null;
+                    if (exiting) return;
+                    if (!settings.CloseToTray) { ExitThread(); return; }
+                    if (!trayHintShown)
+                    {
+                        trayHintShown = true;
+                        tray.ShowBalloonTip(4000, "Kol Pili tepside çalışıyor",
+                            "Pil durumunu izlemeye devam ediyorum. Tamamen kapatmak için simgeye sağ tıklayıp Çıkış'ı seçin.", ToolTipIcon.Info);
+                    }
+                    TrimSoon();
+                };
+            }
             main.ShowMain();
         }
 
-        // Başka bir kopya açılmaya çalışıldığında (ör. EXE'ye tekrar çift tıklandığında) çağrılır
-        public void RequestShowMain()
+        // Program zaten açıkken EXE'ye tekrar tıklanınca çağrılır
+        public void NotifyAlreadyRunning()
         {
-            try { details.BeginInvoke(new Action(ShowMain)); } catch { }
+            ui.Post(delegate
+            {
+                if (exiting) return;
+                tray.ShowBalloonTip(3000, "Kol Pili zaten çalışıyor",
+                    "Ana pencere için görev çubuğundaki simgeye çift tıklayın.", ToolTipIcon.Info);
+            }, null);
         }
 
         void OnSettingsChanged()
         {
             settings.Save();
-            timer.Interval = settings.RefreshSeconds * 1000;
+            pollTimer.Interval = settings.RefreshSeconds * 1000;
         }
 
+        // ---------------------------------------------------------- Okuma
         void Poll()
         {
-            if (Interlocked.Exchange(ref busy, 1) == 1) return;
+            if (exiting || Interlocked.Exchange(ref busy, 1) == 1) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 List<ControllerInfo> list;
                 try { list = BatteryReader.ReadAll(); } catch { list = new List<ControllerInfo>(); }
-                try { details.BeginInvoke(new Action(delegate { Apply(list); Interlocked.Exchange(ref busy, 0); })); }
-                catch { Interlocked.Exchange(ref busy, 0); }
+                ui.Post(delegate
+                {
+                    try { if (!exiting) Apply(list); }
+                    finally { Interlocked.Exchange(ref busy, 0); }
+                }, null);
             });
         }
 
         void Apply(List<ControllerInfo> list)
         {
+            last = list;
+
             ControllerInfo pick = null;
             foreach (var c in list)
                 if (c.HasBattery && (pick == null || c.Percent < pick.Percent)) pick = c;
             if (pick == null && list.Count > 0) pick = list[0];
-            SetIcon(Ui.MakeTrayIcon(pick));
+            SetIcon(pick);
 
             string tip;
             if (list.Count == 0) tip = "Kol Pili - bağlı kol yok";
@@ -1313,12 +1402,12 @@ namespace KolPili
                 tip = string.Join("\n", parts.ToArray());
             }
             if (tip.Length > 63) tip = tip.Substring(0, 60) + "...";
-            tray.Text = tip;
+            if (tray.Text != tip) tray.Text = tip;
 
             var now = DateTime.Now;
             foreach (var c in list) history.Add(c, now);
-            details.SetData(list);
-            main.SetData(list, history);
+            if (details != null) details.SetData(list);
+            if (main != null) main.SetData(list, history);
 
             // Düşük pil uyarısı
             int th = settings.LowThreshold;
@@ -1336,26 +1425,59 @@ namespace KolPili
                 else if (!low && (c.Percent > th + 5 || c.State != ChargeState.Discharging)) warned.Remove(c.Id);
             }
             warned.RemoveWhere(id => !present.Contains(id));
+
+            // Kol varsa düzenli oku, yoksa uykuya geç (yeni kol takılınca DeviceWatcher uyandırır)
+            if (list.Count > 0)
+            {
+                if (!pollTimer.Enabled) pollTimer.Start();
+            }
+            else if (pollTimer.Enabled)
+            {
+                pollTimer.Stop();
+                pollsSinceTrim = 1000;
+            }
+
+            // Pencere açık değilken arada bir belleği boşalt (yaklaşık 5 dakikada bir, uykuya geçerken hemen)
+            if (++pollsSinceTrim >= 300 / Math.Max(1, settings.RefreshSeconds) && details == null && main == null)
+            {
+                pollsSinceTrim = 0;
+                TrimSoon();
+            }
         }
 
-        void SetIcon(Icon ic)
+        void SetIcon(ControllerInfo pick)
         {
+            string key = pick == null ? "yok" : pick.Percent + "|" + pick.State + "|" + pick.HasBattery;
+            if (key == iconKey) return; // değişmediyse yeniden çizme
+            iconKey = key;
+            var ic = Ui.MakeTrayIcon(pick);
             var old = currentIcon;
             currentIcon = ic;
             tray.Icon = ic;
             if (old != null) old.Dispose();
         }
 
+        // ---------------------------------------------------------- Bellek
+        void TrimSoon() { trimTimer.Stop(); trimTimer.Start(); }
+
+        static void Trim()
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            try { Native.SetProcessWorkingSetSize(Native.GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1)); } catch { }
+        }
+
         protected override void ExitThreadCore()
         {
             if (exiting) return;
             exiting = true;
-            timer.Stop();
+            pollTimer.Stop(); scanTimer.Stop(); trimTimer.Stop();
+            try { watcher.Dispose(); } catch { }
             tray.Visible = false;
             tray.Dispose();
-            main.AllowClose = true;
-            if (!main.IsDisposed) main.Close();
-            details.Close();
+            if (main != null) main.Close();
+            if (details != null) details.Close();
             base.ExitThreadCore();
         }
     }
@@ -1382,7 +1504,7 @@ namespace KolPili
             {
                 if (!created)
                 {
-                    // Program zaten açık: ana penceresini öne getir
+                    // Program zaten açık: çalışan kopyaya haber ver (o da bildirim gösterir)
                     try { using (var ev = EventWaitHandle.OpenExisting(showEventName)) ev.Set(); } catch { }
                     return;
                 }
@@ -1391,8 +1513,10 @@ namespace KolPili
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (var ev = new EventWaitHandle(false, EventResetMode.AutoReset, showEventName))
                 {
+                    // Program her zaman yalnızca tepside başlar; ana pencere istenince açılır.
+                    // --tray (Windows ile başlarken) verilirse "arka planda çalışıyor" bildirimi de gösterilmez.
                     var app = new TrayApp(!trayOnly);
-                    ThreadPool.RegisterWaitForSingleObject(ev, delegate { app.RequestShowMain(); }, null, -1, false);
+                    ThreadPool.RegisterWaitForSingleObject(ev, delegate { app.NotifyAlreadyRunning(); }, null, -1, false);
                     Application.Run(app);
                 }
                 GC.KeepAlive(m);
