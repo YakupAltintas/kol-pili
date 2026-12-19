@@ -1,18 +1,18 @@
 # Kol Pili 🎮🔋
 
-Oyun kollarınızın pil durumunu Windows görev çubuğunda (sistem tepsisinde) gösteren küçük bir uygulama.
+Oyun kollarınızın, farenizin, klavyenizin, kulaklığınızın ve bilgisayarınızın pil durumunu Windows görev çubuğunda (sistem tepsisinde) gösteren küçük bir uygulama.
 Kurulum gerektirmez, tek bir `.exe` dosyasıdır.
 
 ![Kollar sayfası](docs/kollar.png)
 
 ## Özellikler
 
-- **Tepside canlı pil yüzdesi:** Simge, pili en düşük olan kolun yüzdesini gösterir ve renk değiştirir:
+- **Tepside canlı pil yüzdesi:** Simge, pili en düşük olan cihazın (ya da sizin seçtiğiniz cihazın) yüzdesini gösterir ve renk değiştirir:
   🟢 %50'nin üstü, 🟠 %21–50, 🔴 %20 ve altı. Kol şarj olurken simgenin altında beyaz bir çizgi çıkar.
 
   ![Tepsi simgeleri](docs/simgeler.png)
 
-- **Ana pencere:** Her kol için büyük pil göstergesi, bağlantı türü (USB / Bluetooth), şarj durumu,
+- **Ana pencere:** Her cihaz için büyük pil göstergesi, cihaz türü, bağlantı türü (USB / Bluetooth / kablosuz alıcı), şarj durumu,
   son 2 saatin pil grafiği ve tahmini kalan süre.
 - **Hızlı bakış:** Tepsi simgesine tek tıklayınca küçük bir pencere açılır.
 
@@ -20,24 +20,33 @@ Kurulum gerektirmez, tek bir `.exe` dosyasıdır.
 
 - **Düşük pil bildirimi:** Pil belirlediğiniz eşiğin altına inince Windows bildirimi gelir.
 - **Arka planda sessiz çalışma:** Program açılınca pencere göstermez, sadece tepside durur. Ana pencere siz isteyene kadar açılmaz.
-- **Kol takılınca uyanır:** Bağlı kol yokken hiçbir şey okumaz, beklemede kalır. Windows bir kol takıldığını
-  (USB ya da Bluetooth) bildirince uyanır, kol çıkarılınca yeniden beklemeye geçer.
+- **Cihaz takılınca uyanır:** Bağlı cihaz yokken hiçbir şey okumaz, beklemede kalır. Windows bir cihaz takıldığını
+  (USB, Bluetooth ya da kablosuz alıcı) bildirince uyanır, cihaz çıkarılınca yeniden beklemeye geçer. Dizüstü pili değişince Windows'un güç bildirimiyle güncellenir.
 - **Düşük bellek kullanımı:** Pencereler yalnızca açıkken bellekte tutulur, kapatılınca tamamen atılır.
   Tepside dururken yaklaşık 5–7 MB bellek kullanır.
+- **Gösterilecek cihazları seçme:** Ayarlar sayfasında her cihazı açıp kapatabilirsiniz. Kapattığınız cihazlar listelerde,
+  tepside ve bildirimlerde görünmez. Tepsi simgesinde hangi cihazın görüneceğini de seçebilirsiniz.
 - **Ayarlar:** Yenileme aralığı, uyarı eşiği, bildirimler, Windows ile başlatma ve kapatınca tepside kalma.
 
   ![Ayarlar](docs/ayarlar.png)
 
-## Desteklenen kollar
+## Desteklenen cihazlar
 
-| Kol | USB | Bluetooth | Pil bilgisi |
+| Cihaz | USB | Bluetooth | Pil bilgisi |
 |---|---|---|---|
 | PlayStation 4 DualShock 4 (v1 / v2) | ✅ | ✅ | Yüzde (%10'luk adımlarla) |
 | PlayStation 5 DualSense | ✅ | ✅ | Yüzde (%10'luk adımlarla) |
 | PlayStation 5 DualSense Edge | ✅ | ✅ | Yüzde (%10'luk adımlarla) |
 | Xbox kolları (XInput) | ✅ | ✅ | Seviye: Boş / Düşük / Orta / Dolu |
+| MSI kablosuz fareler (Clutch GM51 Wireless; GM31, Versa 300 Elite de olabilir) | ✅ kablosuz alıcı | – | Yüzde |
+| Pil bildiren Bluetooth cihazlar (fare, klavye, kulaklık…) | – | ✅ | Yüzde (Windows Ayarlar'daki değer) |
+| Pilini standart HID alanında bildiren kablosuz alıcılı cihazlar | ✅ | – | Yüzde |
+| Bu bilgisayar (dizüstü pili) | – | – | Yüzde, şarj durumu, kalan süre |
 
 Xbox kolları Windows'a yüzde değil, yalnızca seviye bildirir; uygulama da bunu olduğu gibi gösterir.
+
+Logitech, Razer gibi markaların kendine özel protokol kullanan fareleri henüz desteklenmiyor; bunlar Bluetooth ile
+bağlıysa Windows'un pil bilgisi üzerinden görünürler.
 
 ## İndirme ve çalıştırma
 
@@ -90,7 +99,7 @@ Ek bir SDK gerekmez; Windows'taki .NET Framework derleyicisi yeterlidir:
 
 Komut, aynı klasörde `KolPili.exe` dosyasını üretir.
 
-Test için, bulunan kolları bir dosyaya yazıp çıkan bir mod da vardır:
+Test için, bulunan cihazları bir dosyaya yazıp çıkan bir mod da vardır:
 
 ```powershell
 .\KolPili.exe --dump sonuc.txt
@@ -103,8 +112,14 @@ Test için, bulunan kolları bir dosyaya yazıp çıkan bir mod da vardır:
   Bluetooth'ta kol, bir özellik (feature) raporu okunana kadar pil bilgisi içermeyen kısa rapor gönderir;
   uygulama bu raporu okuyarak tam rapor moduna geçirir.
 - **Xbox kolları:** `xinput1_4.dll` içindeki `XInputGetBatteryInformation` kullanılır.
-- **Uyanma:** `RegisterDeviceNotification` ile HID ve Xbox (XUSB) cihaz takılma/çıkarılma bildirimleri dinlenir.
-  Düzenli okuma yalnızca en az bir kol bağlıyken çalışır.
+- **Bluetooth cihazlar:** Windows'un Bluetooth sayfasında gösterdiği pil yüzdesi, cihaz özelliği `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`
+  üzerinden okunur. Eşleşmiş ama bağlı olmayan cihazlar gösterilmez.
+- **MSI fareler:** MSI'ın kendi HID kanalına (`FF0D`) yalnızca durum okuyan bir sorgu gönderilir: kablosuz alıcıda `52 97`,
+  kabloda `0F 20`. Cevaptaki pil baytının en üst biti şarj durumu, kalanı yüzdedir. Sorgu dakikada en fazla bir kez gönderilir.
+- **Standart HID pil alanı:** Usage Page `0x06` / Usage `0x20` (Battery Strength) bildiren cihazlar okunur.
+- **Dizüstü pili:** `GetSystemPowerStatus`.
+- **Uyanma:** `RegisterDeviceNotification` ile tüm cihaz takılma/çıkarılma bildirimleri dinlenir.
+  Düzenli okuma yalnızca en az bir dış cihaz bağlıyken çalışır.
 - **Bellek:** Pencereler kapatılınca bellekten atılır; ardından ve tepside beklerken yaklaşık 5 dakikada bir
   çöp toplayıcı çalıştırılıp çalışma kümesi (`SetProcessWorkingSetSize`) küçültülür. Pil geçmişi, değer değişmediği
   sürece dakikada en fazla bir kayıtla tutulur.
